@@ -8,9 +8,9 @@ use crate::{
     schemas::BRICK_CHUNK_INDEX_SOA,
     wrapper::{
         Brick, BrickChunkIndexSoA, BrickChunkSoA, CHUNK_HALF, CHUNK_SIZE, ChunkIndex,
-        ComponentChunkSoA, Entity, EntityChunkIndexSoA, EntityChunkSoA, LocalWirePortSource,
-        OwnerTableSoA, RemoteWirePortSource, WireChunkSoA, WireConnection, WirePortTarget,
-        WorldMeta, schemas,
+        ComponentChunkSoA, Entity, EntityChunkIndexSoA, EntityChunkSoA, JointLink,
+        LocalWirePortSource, OwnerTableSoA, RemoteWirePortSource, WireChunkSoA, WireConnection,
+        WirePortTarget, WorldMeta, schemas,
     },
 };
 
@@ -191,6 +191,39 @@ impl UnsavedWorld {
         brick_id: usize,
         entity_id: usize,
     ) -> Result<(), BrError> {
+        let (chunk, brick_index, entity_persistent) = self.link_chunk(brick_id, entity_id)?;
+        chunk.microchip_brick_indices.push(brick_index);
+        chunk
+            .microchip_brick_grid_references
+            .push(entity_persistent);
+        Ok(())
+    }
+
+    /// Record a joint brick ↔ attached-entity linkage. Like
+    /// [`Self::add_microchip_link`], call after both the brick and the entity
+    /// have been added.
+    ///
+    /// Appends to `ComponentChunkSoA.joint_brick_indices` /
+    /// `joint_entity_references` / `joint_initial_relative_offsets` /
+    /// `joint_initial_relative_rotations` on the chunk that holds the brick.
+    pub(super) fn add_joint_link(&mut self, link: &JointLink) -> Result<(), BrError> {
+        let (chunk, brick_index, entity_persistent) =
+            self.link_chunk(link.brick_id, link.entity_id)?;
+        chunk.joint_brick_indices.push(brick_index);
+        chunk.joint_entity_references.push(entity_persistent);
+        chunk.joint_initial_relative_offsets.push(link.offset);
+        chunk.joint_initial_relative_rotations.push(link.rotation);
+        Ok(())
+    }
+
+    /// Resolve a brick id and an entity id to the component chunk holding the
+    /// brick, the brick's index in that chunk, and the entity's persistent
+    /// index.
+    fn link_chunk(
+        &mut self,
+        brick_id: usize,
+        entity_id: usize,
+    ) -> Result<(&mut ComponentChunkSoA, u32, u32), BrdbWorldError> {
         let (grid_id, chunk_index, brick_index) = self
             .brick_id_map
             .get(&brick_id)
@@ -209,11 +242,7 @@ impl UnsavedWorld {
             .components
             .entry(chunk_index)
             .or_insert_with(ComponentChunkSoA::default);
-        chunk.microchip_brick_indices.push(brick_index as u32);
-        chunk
-            .microchip_brick_grid_references
-            .push(entity_persistent);
-        Ok(())
+        Ok((chunk, brick_index as u32, entity_persistent))
     }
 
     pub(super) fn add_wire(&mut self, wire: &WireConnection) -> Result<(), BrError> {

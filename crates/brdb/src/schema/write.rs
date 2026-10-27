@@ -11,7 +11,7 @@ use crate::{
         BrdbEnum, BrdbInterned, BrdbSchema, BrdbSchemaEnum, BrdbSchemaStruct,
         BrdbSchemaStructProperty, BrdbStruct, BrdbValue, DYNAMIC_ARRAY, DYNAMIC_ENUM, DYNAMIC_MAP,
         EA3_WIRE_GRAPH_PRIM_MATH_VARIANT, EA3_WIRE_GRAPH_VARIANT, EA3WireVariant,
-        as_brdb::AsBrdbValue,
+        as_brdb::{AsBrdbValue, BrdbArrayIter},
         builtin_alias, handle_struct,
         read::{FlatKind, FlatLayout, flat_layout},
         same_type,
@@ -837,6 +837,30 @@ fn struct_field_default(
         .or_else(|| crate::assets::entities::entity_field_default(struct_name, field))
 }
 
+/// The elements of an array field: the set values, else the hand-kept
+/// component default (`assets::component_defaults`), else `None` (written as
+/// an empty array).
+fn struct_prop_array_or_default<'v>(
+    schema: &BrdbSchema,
+    value: &'v dyn AsBrdbValue,
+    s_id: BrdbInterned,
+    prop_id: BrdbInterned,
+    struct_name: &str,
+    field_name: &str,
+) -> Result<Option<BrdbArrayIter<'v>>, BrdbSchemaError> {
+    if value.has_brdb_struct_prop(schema, s_id, prop_id) {
+        match value.as_brdb_struct_prop_array(schema, s_id, prop_id) {
+            Ok(prop_values) => return Ok(Some(prop_values)),
+            Err(BrdbSchemaError::MissingStructField(..)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(crate::assets::component_defaults::component_array_default(
+        struct_name,
+        field_name,
+    ))
+}
+
 /// Write the default (or zero) value for an unset struct field.
 fn write_struct_field_default(
     schema: &BrdbSchema,
@@ -908,12 +932,15 @@ fn write_brdb_struct_fields(
                 }
             }
             BrdbSchemaStructProperty::Array(ty_id) => {
-                if !value.has_brdb_struct_prop(schema, s_id, *prop_id) {
-                    rmp::encode::write_array_len(buf, 0)?;
-                    continue;
-                }
-                match value.as_brdb_struct_prop_array(schema, s_id, *prop_id) {
-                    Ok(prop_values) => {
+                match struct_prop_array_or_default(
+                    schema,
+                    value,
+                    s_id,
+                    *prop_id,
+                    ty_name,
+                    lookup(*prop_id)?,
+                )? {
+                    Some(prop_values) => {
                         let ty = lookup(*ty_id)?;
                         rmp::encode::write_array_len(buf, prop_values.len() as u32)?;
                         if let Some((elem_id, elem_ty)) = resolve_plain_struct(schema, ty) {
@@ -933,10 +960,9 @@ fn write_brdb_struct_fields(
                             }
                         }
                     }
-                    Err(BrdbSchemaError::MissingStructField(..)) => {
+                    None => {
                         rmp::encode::write_array_len(buf, 0)?;
                     }
-                    Err(e) => return Err(e),
                 }
             }
             BrdbSchemaStructProperty::FlatArray(ty_id) => {
@@ -1475,21 +1501,23 @@ fn write_struct_plan<'a>(
                 },
             },
             FieldKind::Array { elem } => {
-                if !value.has_brdb_struct_prop(schema, plan.s_id, field.prop_id) {
-                    rmp::encode::write_array_len(buf, 0)?;
-                    continue;
-                }
-                match value.as_brdb_struct_prop_array(schema, plan.s_id, field.prop_id) {
-                    Ok(prop_values) => {
+                match struct_prop_array_or_default(
+                    schema,
+                    value,
+                    plan.s_id,
+                    field.prop_id,
+                    plan.name,
+                    field.prop_name,
+                )? {
+                    Some(prop_values) => {
                         rmp::encode::write_array_len(buf, prop_values.len() as u32)?;
                         for prop_value in prop_values {
                             write_op(schema, cache, buf, elem, &*prop_value)?;
                         }
                     }
-                    Err(BrdbSchemaError::MissingStructField(..)) => {
+                    None => {
                         rmp::encode::write_array_len(buf, 0)?;
                     }
-                    Err(e) => return Err(e),
                 }
             }
             FieldKind::FlatArray { elem, elem_size } => {

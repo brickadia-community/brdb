@@ -4,6 +4,28 @@ All notable changes to the `brdb` crate are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## 1.0.4 - 2026-10-27
+
+### Added
+
+- `World::add_joint` (and the `World::joint_links` field of `JointLink`s)
+  attaches an entity, usually a sub-grid, to a joint brick (slider, servo,
+  motor, bearing) with its initial relative offset and rotation.
+- `oriented_half_extent` turns a brick's local half-extent into grid axes by
+  its direction and rotation.
+- `AsBrdbValue::as_brdb_array`, implemented for `Vec<T>` and array
+  `BrdbValue`s, so a keyed store such as `LiteralComponent` can hold an array
+  field by value.
+
+### Fixed
+
+- `Brick::local_bounds` applies the brick's direction and rotation, so a
+  turned brick's box (and the prefab bounds built from it) is in grid axes.
+- A `LiteralComponent` array field with a stored value writes its elements
+  instead of failing with `UnimplementedCast`.
+- An unset `InputSources` on a function call vertex writes the 8 default
+  entries the game expects; an empty array made the game reject the save.
+
 ## 1.0.3 - 2026-10-17
 
 ### Changed

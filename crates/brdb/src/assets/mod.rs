@@ -3,6 +3,7 @@ pub use literal_component::*;
 pub mod brick_sizes;
 pub mod bricks;
 pub mod component_catalog;
+pub(crate) mod component_defaults;
 pub mod entities;
 pub mod external;
 pub mod gate_variants;

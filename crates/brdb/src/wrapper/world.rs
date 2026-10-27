@@ -6,8 +6,8 @@ use crate::{
     errors::{BrError, BrdbWorldError},
     schema::{BrdbSchema, BrdbSchemaFormat},
     wrapper::{
-        Brick, Entity, Guid, Owner, Position, UnsavedFs, UnsavedWorld, WireConnection, WirePort,
-        WorldMeta,
+        Brick, Entity, Guid, Owner, Position, Quat4f, UnsavedFs, UnsavedWorld, Vector3f,
+        WireConnection, WirePort, WorldMeta,
     },
 };
 
@@ -28,6 +28,9 @@ pub struct World {
     /// Per-microchip linkage pairs: `(brick_id, entity_id)` where the brick
     /// is the outer microchip shell and the entity is the inner grid.
     pub microchip_links: Vec<(usize, usize)>,
+    /// Joint-brick ↔ attached-entity pairings (sliders, servos, motors,
+    /// bearings). Populate via [`World::add_joint`].
+    pub joint_links: Vec<JointLink>,
     /// Embedded prefab archives (the root `Prefabs/` folder), keyed by
     /// root-relative path (`Prefabs/Uploads/<BLAKE3>.brz`) with raw `.brz`
     /// bytes as values. Populate via [`World::add_prefab`]; the returned
@@ -57,6 +60,23 @@ pub struct World {
     pub schema_format: BrdbSchemaFormat,
 }
 
+/// A joint brick linked to the entity its moving side carries. The write path
+/// consumes this into `ComponentChunkSoA.joint_brick_indices` /
+/// `joint_entity_references` / `joint_initial_relative_offsets` /
+/// `joint_initial_relative_rotations` on the chunk that holds the brick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JointLink {
+    /// Id of the joint brick (see [`Brick::with_id_split`]).
+    pub brick_id: usize,
+    /// Id of the attached entity (its [`Entity::id`]), usually a sub-grid
+    /// added with [`World::add_brick_grid`].
+    pub entity_id: usize,
+    /// The joint's initial relative offset, as the game saves it.
+    pub offset: Vector3f,
+    /// The joint's initial relative rotation, as the game saves it.
+    pub rotation: Quat4f,
+}
+
 impl Default for World {
     fn default() -> Self {
         Self {
@@ -67,6 +87,7 @@ impl Default for World {
             wires: Default::default(),
             entities: Default::default(),
             microchip_links: Default::default(),
+            joint_links: Default::default(),
             prefabs: Default::default(),
             global_data: Default::default(),
             component_schema: Default::default(),
@@ -372,6 +393,13 @@ impl World {
                     .map_err(|e| e.wrap(format!("microchip link brick={brick_id}")))?;
             }
 
+            // Joint linker pass
+            for link in &self.joint_links {
+                world
+                    .add_joint_link(link)
+                    .map_err(|e| e.wrap(format!("joint link brick={}", link.brick_id)))?;
+            }
+
             for (i, wire) in self.wires.iter().enumerate() {
                 world
                     .add_wire(wire)
@@ -434,6 +462,27 @@ impl World {
         self.microchip_links.push((brick_id, entity_id));
     }
 
+    /// Attach an entity (usually a sub-grid from [`World::add_brick_grid`])
+    /// to a joint brick: the slider/servo/motor/bearing whose moving side
+    /// carries it. `brick_id` is the joint brick's id and `entity_id` the
+    /// entity's [`Entity::id`]. `offset`/`rotation` are the joint's initial
+    /// relative transform as the game saves it; pass `Vector3f::default()`
+    /// and `Quat4f::default()` (identity) for none.
+    pub fn add_joint(
+        &mut self,
+        brick_id: usize,
+        entity_id: usize,
+        offset: Vector3f,
+        rotation: Quat4f,
+    ) {
+        self.joint_links.push(JointLink {
+            brick_id,
+            entity_id,
+            offset,
+            rotation,
+        });
+    }
+
     /// Build a microchip: spawns the outer microchip brick on the main grid,
     /// calls `register_microchip_link` with the pairing, and returns the
     /// outer brick's id, the grid entity's id, and the
@@ -454,7 +503,7 @@ impl World {
     pub fn add_microchip(
         &mut self,
         position: Position,
-        entity_location: crate::wrapper::Vector3f,
+        entity_location: Vector3f,
         plane_extent: IntVector,
         collapsed: bool,
     ) -> (usize, usize, (Entity, Vec<Brick>)) {

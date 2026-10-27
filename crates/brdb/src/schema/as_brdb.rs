@@ -124,6 +124,16 @@ pub trait AsBrdbValue: Send + Sync {
         None
     }
 
+    /// The elements of a value that is itself an array (a `Vec`, or an array
+    /// read from a save), for array fields stored by value in a keyed store
+    /// such as `LiteralComponent`.
+    fn as_brdb_array(&self) -> Result<BrdbArrayIter<'_>, BrdbSchemaError> {
+        Err(BrdbSchemaError::UnimplementedCast(
+            "array",
+            std::any::type_name::<Self>(),
+        ))
+    }
+
     /// A `dynamic_array` value: the element type name (a `types` entry) and
     /// the elements.
     fn as_brdb_dynamic_array(&self) -> Result<(&str, BrdbArrayIter<'_>), BrdbSchemaError> {
@@ -376,6 +386,15 @@ impl AsBrdbValue for BrdbValue {
     }
     fn as_brdb_value(&self) -> Option<&BrdbValue> {
         Some(self)
+    }
+    fn as_brdb_array(&self) -> Result<BrdbArrayIter<'_>, BrdbSchemaError> {
+        match self {
+            BrdbValue::Array(vec) | BrdbValue::FlatArray(vec) => Ok(vec.as_brdb_iter()),
+            _ => Err(BrdbSchemaError::ExpectedType(
+                "array".to_owned(),
+                self.get_type().to_string(),
+            )),
+        }
     }
     fn as_brdb_dynamic_array(&self) -> Result<(&str, BrdbArrayIter<'_>), BrdbSchemaError> {
         match self {
@@ -707,6 +726,11 @@ pub trait AsBrdbMapIter {
 impl<T: AsBrdbValue> AsBrdbIter for Vec<T> {
     fn as_brdb_iter(&self) -> BrdbArrayIter<'_> {
         Box::new(self.iter().map(|v| v as &dyn AsBrdbValue))
+    }
+}
+impl<T: AsBrdbValue> AsBrdbValue for Vec<T> {
+    fn as_brdb_array(&self) -> Result<BrdbArrayIter<'_>, BrdbSchemaError> {
+        Ok(self.as_brdb_iter())
     }
 }
 impl<T: AsBrdbValue, S> AsBrdbIter for IndexSet<T, S> {

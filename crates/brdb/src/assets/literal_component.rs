@@ -115,12 +115,9 @@ impl AsBrdbValue for LiteralComponent {
     ) -> Result<crate::schema::as_brdb::BrdbArrayIter<'_>, crate::errors::BrdbSchemaError> {
         let prop_name_str = prop_name.get(schema).unwrap();
         match self.find(prop_name_str) {
-            // Literal gate data only carries scalars; a stored value for an
-            // array-typed field can't be iterated, so keep the loud default.
-            Some(_) => Err(BrdbSchemaError::UnimplementedCast(
-                "struct property array",
-                std::any::type_name::<Self>(),
-            )),
+            // A stored array (a `Vec`, or an array read from a save) writes
+            // its elements; anything else errors loudly.
+            Some(value) => value.as_brdb_array(),
             // An unset array field (e.g. PrefabSpawner's SpawnedEntityIds) is
             // "missing" — the schema writer serializes it as an empty array,
             // matching the scalar missing-field behavior above.

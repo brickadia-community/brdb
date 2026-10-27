@@ -137,12 +137,11 @@ impl Brick {
 
     /// Axis-aligned bounds of this brick in grid-local brick units, as
     /// `(min, max)` corners. Procedural bricks use their half-extent `size`;
-    /// basic bricks (whose extent is asset-defined and not carried here) are
-    /// treated as a point at their position. Brick rotation is not applied —
-    /// the extent is taken as authored, which is exact for unrotated bricks
-    /// and an approximation otherwise.
+    /// basic bricks use the asset's authored half-extent. The local extent is
+    /// turned by the brick's direction and rotation (see
+    /// [`oriented_half_extent`]) so the box is in grid axes.
     pub fn local_bounds(&self) -> (Position, Position) {
-        let half = match &self.asset {
+        let local = match &self.asset {
             BrickType::Procedural { size, .. } => Position {
                 x: size.x as i32,
                 y: size.y as i32,
@@ -156,7 +155,25 @@ impl Brick {
                     .unwrap_or(Position { x: 5, y: 5, z: 6 })
             }
         };
+        let half = oriented_half_extent(local, self.direction, self.rotation);
         (self.position - half, self.position + half)
+    }
+}
+
+/// Turn a brick's local half-extent into grid axes. `direction` is the axis
+/// the brick's local Z points along; `rotation` is quarter turns about it, so
+/// an odd rotation swaps local X and Y.
+pub fn oriented_half_extent(local: Position, direction: Direction, rotation: Rotation) -> Position {
+    let (a, b) = if (rotation as u8) & 1 == 1 {
+        (local.y, local.x)
+    } else {
+        (local.x, local.y)
+    };
+    let c = local.z;
+    match direction {
+        Direction::XPositive | Direction::XNegative => Position { x: c, y: b, z: a },
+        Direction::YPositive | Direction::YNegative => Position { x: b, y: c, z: a },
+        _ => Position { x: a, y: b, z: c },
     }
 }
 
