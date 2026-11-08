@@ -318,6 +318,9 @@ struct BCSComponentVertex_Exec_Character_GetFromController {
 struct BCSComponentVertex_Exec_Character_GetInventoryEntry {
     Slot: i64,
 }
+struct BCSComponentVertex_Exec_Character_GetScale {
+    Scale: f64,
+}
 struct BCSComponentVertex_Exec_Character_GetWeaponChamberAmmo {
     Slot: i64,
     Resource: object,
@@ -349,6 +352,9 @@ struct BCSComponentVertex_Exec_Character_SetInventoryEntity {
 struct BCSComponentVertex_Exec_Character_SetInventoryItem {
     Slot: i64,
     Item: class,
+}
+struct BCSComponentVertex_Exec_Character_SetScale {
+    Scale: f64,
 }
 struct BCSComponentVertex_Exec_Character_SetTempPermission {
     PermissionTagStr: str,
@@ -1943,7 +1949,6 @@ struct BCSComponentVertex_Exec_Sweep {
     bDetectPlayers2: bool,
     bDetectPlayers3: bool,
     bDetectPlayers4: bool,
-    bOnlyHitPlayerBodyParts: bool,
     bDetectPhysics: bool,
     bDetectMap: bool,
     HitLocation: Vector,
@@ -1964,7 +1969,6 @@ struct BCSComponentVertex_Exec_SweepSimple {
     bDetectPlayers2: bool,
     bDetectPlayers3: bool,
     bDetectPlayers4: bool,
-    bOnlyHitPlayerBodyParts: bool,
     bDetectPhysics: bool,
     bDetectMap: bool,
     HitLocation: Vector,
@@ -2307,16 +2311,16 @@ types {
     EBRSweepCollisionChannel,
     EBRReverbEffect,
     EWireKind,
-    f64,
     i64,
+    str,
+    weak_object,
+    brick_handle,
+    component_handle,
+    f64,
     Bool,
     Vector,
     Rotator,
     Quat,
     LinearColor,
-    str,
-    weak_object,
-    brick_handle,
-    component_handle,
     WireValue,
 }

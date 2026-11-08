@@ -68,6 +68,7 @@ pub static COMPONENT_TYPE_STRUCT_PAIRS: &[(&str, &str)] = &[
     ("BrickComponentType_Exec_Character_GetDamage", "BCSComponentVertex_Exec_Character_GetDamage"),
     ("BrickComponentType_Exec_Character_GetFromController", "BCSComponentVertex_Exec_Character_GetFromController"),
     ("BrickComponentType_Exec_Character_GetInventoryEntry", "BCSComponentVertex_Exec_Character_GetInventoryEntry"),
+    ("BrickComponentType_Exec_Character_GetScale", "BCSComponentVertex_Exec_Character_GetScale"),
     ("BrickComponentType_Exec_Character_GetWeaponChamberAmmo", "BCSComponentVertex_Exec_Character_GetWeaponChamberAmmo"),
     ("BrickComponentType_Exec_Character_GrantAmmo", "BCSComponentVertex_Exec_Character_GrantAmmo"),
     ("BrickComponentType_Exec_Character_IncDamage", "BCSComponentVertex_Exec_Character_IncDamage"),
@@ -79,6 +80,7 @@ pub static COMPONENT_TYPE_STRUCT_PAIRS: &[(&str, &str)] = &[
     ("BrickComponentType_Exec_Character_SetInventoryEntry", "BCSComponentVertex_Exec_Character_SetInventoryEntry"),
     ("BrickComponentType_Exec_Character_SetInventoryItem", "BCSComponentVertex_Exec_Character_SetInventoryItem"),
     ("BrickComponentType_Exec_Character_SetInventoryItemAdv", "BCSComponentVertex_Exec_Character_SetInventoryItemAdv"),
+    ("BrickComponentType_Exec_Character_SetScale", "BCSComponentVertex_Exec_Character_SetScale"),
     ("BrickComponentType_Exec_Character_SetTempPermission", "BCSComponentVertex_Exec_Character_SetTempPermission"),
     ("BrickComponentType_Exec_Character_SetWeaponChamberAmmo", "BCSComponentVertex_Exec_Character_SetWeaponChamberAmmo"),
     ("BrickComponentType_Exec_Character_ShowHint", "BCSComponentVertex_Exec_Character_ShowHint"),
@@ -1326,6 +1328,9 @@ pub static STRUCT_DEFAULTS: LazyLock<Vec<(&'static str, Vec<(&'static str, Box<d
         ("BCSComponentVertex_Exec_Character_GetInventoryEntry", vec![
             ("Slot", Box::new(0i64)),
         ]),
+        ("BCSComponentVertex_Exec_Character_GetScale", vec![
+            ("Scale", Box::new(1.0f64)),
+        ]),
         ("BCSComponentVertex_Exec_Character_GetWeaponChamberAmmo", vec![
             ("Slot", Box::new(0i64)),
             ("Amount", Box::new(0i64)),
@@ -1369,6 +1374,9 @@ pub static STRUCT_DEFAULTS: LazyLock<Vec<(&'static str, Vec<(&'static str, Box<d
             ("ProjectileScaleMultiplier", Box::new(1.0f64)),
             ("WeaponAmmoOverride", Box::new(NestedStructDefault(vec![("bOverrideStartingAmmo", Box::new(false) as Box<dyn AsBrdbValue>)]))),
             ("bOverrideColors", Box::new(false)),
+        ]),
+        ("BCSComponentVertex_Exec_Character_SetScale", vec![
+            ("Scale", Box::new(1.0f64)),
         ]),
         ("BCSComponentVertex_Exec_Character_SetTempPermission", vec![
             ("PermissionTagStr", Box::new(String::from("BR.Permission.Building"))),
@@ -1735,7 +1743,6 @@ pub static STRUCT_DEFAULTS: LazyLock<Vec<(&'static str, Vec<(&'static str, Box<d
             ("bDetectPlayers2", Box::new(true)),
             ("bDetectPlayers3", Box::new(true)),
             ("bDetectPlayers4", Box::new(true)),
-            ("bOnlyHitPlayerBodyParts", Box::new(false)),
             ("bDetectPhysics", Box::new(true)),
             ("bDetectMap", Box::new(true)),
             ("HitLocation", Box::new(NestedStructDefault(vec![("X", Box::new(0.0f64) as Box<dyn AsBrdbValue>), ("Y", Box::new(0.0f64)), ("Z", Box::new(0.0f64))]))),
@@ -1756,7 +1763,6 @@ pub static STRUCT_DEFAULTS: LazyLock<Vec<(&'static str, Vec<(&'static str, Box<d
             ("bDetectPlayers2", Box::new(true)),
             ("bDetectPlayers3", Box::new(true)),
             ("bDetectPlayers4", Box::new(true)),
-            ("bOnlyHitPlayerBodyParts", Box::new(false)),
             ("bDetectPhysics", Box::new(true)),
             ("bDetectMap", Box::new(true)),
             ("HitLocation", Box::new(NestedStructDefault(vec![("X", Box::new(0.0f64) as Box<dyn AsBrdbValue>), ("Y", Box::new(0.0f64)), ("Z", Box::new(0.0f64))]))),
@@ -2207,7 +2213,7 @@ pub static STRUCT_DEFAULTS: LazyLock<Vec<(&'static str, Vec<(&'static str, Box<d
             ("bDeleteBot", Box::new(false)),
             ("MoveTarget", Box::new(NestedStructDefault(vec![("X", Box::new(0.0f64) as Box<dyn AsBrdbValue>), ("Y", Box::new(0.0f64)), ("Z", Box::new(0.0f64))]))),
             ("BotName", Box::new(String::from(""))),
-            ("bColorsAreLinear", Box::new(true)),
+            ("bColorsAreLinear", Box::new(false)),
             ("TeamCollisionChannel", Box::new(0u8)),
             ("bTeamCollision", Box::new(true)),
             ("bTeamCollision1", Box::new(true)),
@@ -2425,7 +2431,7 @@ pub static STRUCT_DEFAULTS: LazyLock<Vec<(&'static str, Vec<(&'static str, Box<d
             ("PickupSpinSpeed", Box::new(0.2f32)),
             ("PickupBobSpeed", Box::new(0.1f32)),
             ("PickupBobHeight", Box::new(4.0f32)),
-            ("PickupAnimationPhase", Box::new(0.56913966f32)),
+            ("PickupAnimationPhase", Box::new(0.9038972f32)),
         ]),
         ("BrickComponentData_Joint_Wheel", vec![
             ("bDiscoverable", Box::new(true)),

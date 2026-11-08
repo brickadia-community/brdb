@@ -4,6 +4,16 @@ All notable changes to the `brdb` crate are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## 1.0.5 - 2026-11-08
+
+### Changed
+
+- Component data refreshed from the current game build: the new
+  `Exec_Character_GetScale` and `Exec_Character_SetScale` gates, with the
+  matching `_max` schema, catalog and brick size entries.
+- `Exec_Sweep` and `Exec_SweepSimple` no longer store
+  `bOnlyHitPlayerBodyParts`, which the game removed.
+
 ## 1.0.4 - 2026-10-27
 
 ### Added
