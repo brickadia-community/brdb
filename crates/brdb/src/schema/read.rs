@@ -5,6 +5,7 @@ use rmp::{Marker, decode::RmpRead};
 
 use crate::{
     errors::BrdbSchemaError,
+    helpers::{capacity_for, read_bytes},
     schema::{
         BrdbDynamicArray, BrdbDynamicMap, BrdbEnum, BrdbInterned, BrdbSchema, BrdbSchemaEnum,
         BrdbSchemaStruct, BrdbSchemaStructProperty, BrdbStruct, BrdbValue, DYNAMIC_ARRAY,
@@ -21,17 +22,95 @@ pub fn read_owned_str(bytes: &mut impl Read) -> Result<String, BrdbSchemaError> 
 
 /// Read a message pack string of a specific length from the stream and return it as an owned String.
 pub fn read_str_from_len(bytes: &mut impl Read, len: usize) -> Result<String, BrdbSchemaError> {
-    let mut buf = vec![0; len as usize];
-    bytes
-        .read_exact(&mut buf)
-        .map_err(BrdbSchemaError::ReadError)?;
+    let buf = read_bytes(bytes, len).map_err(BrdbSchemaError::ReadError)?;
     String::from_utf8(buf).map_err(BrdbSchemaError::InvalidUtf8)
+}
+
+/// How deeply one value may nest: each struct field, array element, map
+/// entry, variant payload or alias is a level. Each level is a few stack
+/// frames of this reader, so without a limit a struct that holds an array of
+/// itself, filled in the data one level inside the next, overflows the stack.
+/// The 181 worlds and prefabs measured nest at most 7 levels.
+pub const MAX_DEPTH: usize = 32;
+
+/// How many values one read may decode per byte it has read. Most values
+/// take a byte or more, but `nil`, a struct of no fields and a struct around
+/// a single field take none of their own, so a schema from the file could
+/// otherwise make an array of `u32::MAX` nils, each a value in memory, from
+/// five bytes. The 181 worlds and prefabs measured decode at most 1.3 values
+/// per byte.
+const MAX_VALUES_PER_BYTE: u64 = 8;
+
+/// Values allowed beyond [`MAX_VALUES_PER_BYTE`], for a small value that
+/// takes no bytes, such as a component of no fields.
+const VALUE_ALLOWANCE: u64 = 4096;
+
+/// The input of one [`read_type`]: counts the bytes read and the values
+/// decoded, and how deeply the current value nests, to hold the decoded
+/// values to the size of the input.
+struct ValueReader<'a, R> {
+    buf: &'a mut R,
+    bytes: u64,
+    values: u64,
+    depth: usize,
+}
+
+impl<R: Read> Read for ValueReader<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.buf.read(out)?;
+        self.bytes += n as u64;
+        Ok(n)
+    }
+
+    // Forwarded so that the inner reader's own read_exact (a single copy
+    // for a slice) is used for every value, not a loop of read calls.
+    fn read_exact(&mut self, out: &mut [u8]) -> std::io::Result<()> {
+        self.buf.read_exact(out)?;
+        self.bytes += out.len() as u64;
+        Ok(())
+    }
 }
 
 pub fn read_type(
     schema: &Arc<BrdbSchema>,
     ty: &str,
     buf: &mut impl Read,
+) -> Result<BrdbValue, BrdbSchemaError> {
+    let mut r = ValueReader {
+        buf,
+        bytes: 0,
+        values: 0,
+        depth: 0,
+    };
+    read_value(schema, ty, &mut r)
+}
+
+/// Read one value one level deeper than the value that holds it.
+fn read_value(
+    schema: &Arc<BrdbSchema>,
+    ty: &str,
+    buf: &mut ValueReader<'_, impl Read>,
+) -> Result<BrdbValue, BrdbSchemaError> {
+    if buf.depth >= MAX_DEPTH {
+        return Err(BrdbSchemaError::TooDeep(MAX_DEPTH));
+    }
+    buf.values += 1;
+    if buf.values > buf.bytes * MAX_VALUES_PER_BYTE + VALUE_ALLOWANCE {
+        return Err(BrdbSchemaError::TooManyValues {
+            values: buf.values,
+            bytes: buf.bytes,
+        });
+    }
+    buf.depth += 1;
+    let value = read_value_inner(schema, ty, buf);
+    buf.depth -= 1;
+    value
+}
+
+fn read_value_inner(
+    schema: &Arc<BrdbSchema>,
+    ty: &str,
+    buf: &mut ValueReader<'_, impl Read>,
 ) -> Result<BrdbValue, BrdbSchemaError> {
     Ok(match ty {
         // No payload: a `nil` field consumes zero bytes.
@@ -94,9 +173,9 @@ pub fn read_type(
         DYNAMIC_ARRAY => {
             let element_type = read_type_ref(schema, buf)?;
             let len = rmp::decode::read_array_len(buf)? as usize;
-            let mut values = Vec::with_capacity(len.min(1 << 16));
+            let mut values = Vec::with_capacity(capacity_for(len));
             for i in 0..len {
-                values.push(read_type(schema, element_type, buf).map_err(|e| e.wrap(i))?);
+                values.push(read_value(schema, element_type, buf).map_err(|e| e.wrap(i))?);
             }
             BrdbValue::DynamicArray(BrdbDynamicArray::new(element_type, values))
         }
@@ -104,10 +183,10 @@ pub fn read_type(
             let key_type = read_type_ref(schema, buf)?;
             let value_type = read_type_ref(schema, buf)?;
             let len = rmp::decode::read_map_len(buf)? as usize;
-            let mut entries = IndexMap::with_capacity(len.min(1 << 16));
+            let mut entries = IndexMap::with_capacity(capacity_for(len));
             for _ in 0..len {
-                let key = read_type(schema, key_type, buf).map_err(|e| e.wrap("map key"))?;
-                let value = read_type(schema, value_type, buf).map_err(|e| e.wrap("map value"))?;
+                let key = read_value(schema, key_type, buf).map_err(|e| e.wrap("map key"))?;
+                let value = read_value(schema, value_type, buf).map_err(|e| e.wrap("map value"))?;
                 // A later entry with the same key updates the existing value.
                 entries.insert(key, value);
             }
@@ -125,20 +204,20 @@ pub fn read_type(
                 let alternative_ty = schema.intern.lookup_ref(alternative).ok_or(
                     BrdbSchemaError::UnknownStructPropertyType(alternative.0.to_string()),
                 )?;
-                read_type(schema, alternative_ty, buf)?
+                read_value(schema, alternative_ty, buf)?
             } else if let Some(id) = id.filter(|id| {
                 schema.get_struct_interned(*id).is_some() || schema.get_enum_interned(*id).is_some()
             }) {
                 read_named_type(schema, buf, id)?
             } else if let Some(alias) = builtin_alias(other) {
-                read_type(schema, alias, buf)?
+                read_value(schema, alias, buf)?
             } else if other == DYNAMIC_ENUM {
                 read_dynamic_enum(schema, buf)?
             } else if let Some(payload) = handle_struct(other) {
                 if schema.get_struct(payload).is_none() {
                     return Err(BrdbSchemaError::UnsupportedType(other.to_owned()));
                 }
-                read_type(schema, payload, buf)?
+                read_value(schema, payload, buf)?
             } else if let Some(id) = id {
                 return Err(BrdbSchemaError::UnknownSchemaType(
                     schema
@@ -179,7 +258,7 @@ fn read_type_ref<'a>(
 /// `dynamic_enum`: a `types` index naming the enum, then the enum value.
 fn read_dynamic_enum(
     schema: &Arc<BrdbSchema>,
-    buf: &mut impl Read,
+    buf: &mut ValueReader<'_, impl Read>,
 ) -> Result<BrdbValue, BrdbSchemaError> {
     let enum_name = read_type_ref(schema, buf)?;
     let value = read_int(buf)?;
@@ -199,7 +278,7 @@ fn read_dynamic_enum(
 
 fn read_named_type(
     schema: &Arc<BrdbSchema>,
-    buf: &mut impl Read,
+    buf: &mut ValueReader<'_, impl Read>,
     ty: BrdbInterned,
 ) -> Result<BrdbValue, BrdbSchemaError> {
     if let Some(s) = schema.get_struct_interned(ty) {
@@ -218,11 +297,11 @@ fn read_named_type(
 
 fn read_struct(
     schema: &Arc<BrdbSchema>,
-    buf: &mut impl Read,
+    buf: &mut ValueReader<'_, impl Read>,
     name: BrdbInterned,
     s: &BrdbSchemaStruct,
 ) -> Result<BrdbValue, BrdbSchemaError> {
-    let mut properties = HashMap::with_capacity(s.len());
+    let mut properties = HashMap::with_capacity(capacity_for(s.len()));
     for (k, v) in s.iter() {
         properties.insert(
             *k,
@@ -239,7 +318,7 @@ fn read_struct(
 
 fn read_struct_property(
     schema: &Arc<BrdbSchema>,
-    buf: &mut impl Read,
+    buf: &mut ValueReader<'_, impl Read>,
     prop: &BrdbSchemaStructProperty,
 ) -> Result<BrdbValue, BrdbSchemaError> {
     let lookup = |ty: BrdbInterned| {
@@ -250,13 +329,13 @@ fn read_struct_property(
     };
 
     match prop {
-        BrdbSchemaStructProperty::Type(ty) => read_type(schema, &lookup(*ty)?, buf),
+        BrdbSchemaStructProperty::Type(ty) => read_value(schema, &lookup(*ty)?, buf),
         BrdbSchemaStructProperty::Array(ty) => {
             let len = rmp::decode::read_array_len(buf)? as usize;
             let item_ty = lookup(*ty)?;
-            let mut values = Vec::with_capacity(len);
+            let mut values = Vec::with_capacity(capacity_for(len));
             for i in 0..len {
-                values.push(read_type(schema, item_ty, buf).map_err(|e| e.wrap(i))?);
+                values.push(read_value(schema, item_ty, buf).map_err(|e| e.wrap(i))?);
             }
             Ok(BrdbValue::Array(values))
         }
@@ -264,9 +343,7 @@ fn read_struct_property(
             // A flat array is a bin blob holding a little endian memory dump
             // of the elements.
             let flat_buf_len = rmp::decode::read_bin_len(buf)? as usize;
-            let mut flat_buf = vec![0; flat_buf_len];
-            buf.read_exact(&mut flat_buf)
-                .map_err(BrdbSchemaError::ReadError)?;
+            let flat_buf = read_bytes(buf, flat_buf_len).map_err(BrdbSchemaError::ReadError)?;
 
             let flat_ty = lookup(*ty)?;
             let layout = flat_layout(schema, flat_ty)
@@ -294,9 +371,9 @@ fn read_struct_property(
             for _ in 0..len {
                 // Dispatch key/value through the full `read_type` (primitives,
                 // structs, enums, variants, weak_object).
-                let key = read_type(schema, &lookup(*k_ty)?, buf)
+                let key = read_value(schema, &lookup(*k_ty)?, buf)
                     .map_err(|e| e.wrap(k_ty.get_or(schema, "unknown map key")))?;
-                let value = read_type(schema, &lookup(*v_ty)?, buf)
+                let value = read_value(schema, &lookup(*v_ty)?, buf)
                     .map_err(|e| e.wrap(k_ty.get_or(schema, "unknown map value")))?;
                 // A later entry with the same key updates the existing value.
                 map.insert(key, value);
@@ -308,7 +385,7 @@ fn read_struct_property(
 
 fn read_enum(
     schema: &Arc<BrdbSchema>,
-    buf: &mut impl Read,
+    buf: &mut ValueReader<'_, impl Read>,
     name: BrdbInterned,
     e: &BrdbSchemaEnum,
 ) -> Result<BrdbValue, BrdbSchemaError> {
@@ -462,13 +539,31 @@ const fn align_up(offset: usize, align: usize) -> usize {
     offset.div_ceil(align) * align
 }
 
+/// The most fields, counting those of nested structs, that a flat type may
+/// lay out. Each struct field is laid out whole, so a few structs that each
+/// hold two of the next would otherwise lay out 2^n fields. The largest flat
+/// type in the game's schemas, `BRSavedEntityColors`, lays out 41.
+const MAX_FLAT_FIELDS: usize = 1024;
+
 /// The layout of a flat type under the schema's format, or `None` when it
-/// cannot be flat (unknown type, or a struct with a non-scalar field).
+/// cannot be flat (unknown type, a struct with a non-scalar field, or one
+/// nested deeper than [`MAX_DEPTH`] or of more than [`MAX_FLAT_FIELDS`]).
 pub(crate) fn flat_layout(schema: &BrdbSchema, ty: &str) -> Option<FlatLayout> {
-    flat_layout_with(schema, ty, schema.is_latest())
+    let mut fields_left = MAX_FLAT_FIELDS;
+    flat_layout_with(schema, ty, schema.is_latest(), 0, &mut fields_left)
 }
 
-fn flat_layout_with(schema: &BrdbSchema, ty: &str, c_layout: bool) -> Option<FlatLayout> {
+fn flat_layout_with(
+    schema: &BrdbSchema,
+    ty: &str,
+    c_layout: bool,
+    depth: usize,
+    fields_left: &mut usize,
+) -> Option<FlatLayout> {
+    if depth >= MAX_DEPTH {
+        return None;
+    }
+    *fields_left = fields_left.checked_sub(1)?;
     let prim = |kind, size| {
         Some(FlatLayout {
             kind,
@@ -496,8 +591,13 @@ fn flat_layout_with(schema: &BrdbSchema, ty: &str, c_layout: bool) -> Option<Fla
                 let BrdbSchemaStructProperty::Type(field_ty) = prop else {
                     return None;
                 };
-                let field =
-                    flat_layout_with(schema, schema.intern.lookup_ref(*field_ty)?, c_layout)?;
+                let field = flat_layout_with(
+                    schema,
+                    schema.intern.lookup_ref(*field_ty)?,
+                    c_layout,
+                    depth + 1,
+                    fields_left,
+                )?;
                 if c_layout {
                     offset = align_up(offset, field.align);
                     align = align.max(field.align);

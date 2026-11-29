@@ -26,6 +26,8 @@ pub enum BrzError {
     InvalidBlobDecompressedLength(i32),
     #[error("invalid blob compressed length {0}, expected a positive integer")]
     InvalidBlobCompressedLength(i32),
+    #[error("blobs total {0} bytes, but the archive holds only {1}")]
+    InvalidBlobTotalSize(usize, usize),
     #[error(transparent)]
     InvalidUtf8(#[from] std::string::FromUtf8Error),
     #[error("decompression error: {0}")]

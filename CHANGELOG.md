@@ -14,6 +14,16 @@ out of memory or overflows the stack:
 - A blob may declare at most 256 MiB (`compression::MAX_UNCOMPRESSED_SIZE`),
   checked before anything is decompressed or allocated, and a negative size is
   refused (`BrFsError::InvalidDeclaredSize`) instead of panicking.
+- A `.brz` index and its blob data are read without reserving their declared
+  sizes, and blobs that declare more bytes than the archive holds are refused
+  (`BrzError::InvalidBlobTotalSize`).
+- The schema and value readers reserve at most 4096 elements for a count from
+  the file, read strings and flat arrays as their bytes arrive, nest at most
+  `schema::read::MAX_DEPTH` (32) levels, and decode at most 8 values per byte
+  read (plus 4096), so values that take no bytes, such as `nil`, can't fill
+  the memory. Flat types lay out at most 1024 fields.
+- A schema whose struct contains itself is refused
+  (`BrdbSchemaError::RecursiveStruct`).
 
 ## 1.0.5 - 2026-11-08
 

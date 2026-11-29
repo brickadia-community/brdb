@@ -575,3 +575,133 @@ fn extracted_structs_carry_the_types_table() {
     let plain = parsed("struct A {\n    X: i64,\n}\ntypes {\n    i64,\n}\n");
     assert!(plain.extract_structs_transitive(["A"]).3.is_empty());
 }
+
+// Hostile input: schemas and values that claim more than their bytes hold.
+
+/// Read `ty` from `bytes` with a schema read back from its binary form.
+fn read_hostile(text: &str, ty: &str, bytes: &[u8]) -> Result<BrdbValue, BrdbSchemaError> {
+    let schema = BrdbSchema::read(parsed(text).to_bytes().unwrap().as_slice()).unwrap();
+    read_type(&Arc::new(schema), ty, &mut &bytes[..])
+}
+
+#[test]
+fn refuses_a_struct_that_contains_itself() {
+    for text in [
+        "struct S { a: S, }",
+        "struct A { b: B, }\nstruct B { x: u8, a: A, }",
+        "struct A { b: B, }\nstruct B { c: C, }\nstruct C { a: A, }",
+    ] {
+        let bytes = parsed(text).to_bytes().unwrap();
+        assert!(
+            matches!(
+                BrdbSchema::read(bytes.as_slice()),
+                Err(BrdbSchemaError::RecursiveStruct(_))
+            ),
+            "{text}"
+        );
+    }
+    // An array or map of itself can be empty, so it is allowed.
+    for text in ["struct S { a: S[], }", "struct S { a: {u8: S}, }"] {
+        assert!(BrdbSchema::read(parsed(text).to_bytes().unwrap().as_slice()).is_ok());
+    }
+}
+
+#[test]
+fn a_struct_that_contains_itself_stops_at_the_depth_limit() {
+    // The audit's brz-recurse.brz: reading recursed without consuming input
+    // until the stack overflowed. A schema built in code isn't checked for
+    // recursion, so the depth limit stops it.
+    let schema = Arc::new(parsed("struct S { a: S, }"));
+    let err = read_type(&schema, "S", &mut &[0u8; 8][..]).unwrap_err();
+    assert!(format!("{err}").contains("nested deeper than"), "{err}");
+}
+
+#[test]
+fn nesting_past_the_depth_limit_is_refused() {
+    // Arrays of a struct holding arrays of itself, each one byte (0x91):
+    // with no limit, 100,000 levels overflow the stack.
+    let text = "struct S { a: S[], }";
+    let nested = |levels: usize| [vec![0x91; levels], vec![0x90]].concat();
+    let within = crate::schema::read::MAX_DEPTH / 2 - 1;
+    assert!(read_hostile(text, "S", &nested(within)).is_ok());
+    let err = read_hostile(text, "S", &nested(100_000)).unwrap_err();
+    assert!(format!("{err}").contains("nested deeper than"), "{err}");
+}
+
+#[test]
+fn counts_past_the_end_of_the_data_are_refused() {
+    // The audit's brz-array.brz: an array of u32::MAX elements in 5 bytes
+    // reserved 515 GB before reading one, and aborted.
+    let array32 = [0xdd, 0xff, 0xff, 0xff, 0xff];
+    assert!(read_hostile("struct S { a: u8[], }", "S", &array32).is_err());
+    assert!(
+        read_hostile(
+            "struct S { a: {u8: u8}, }",
+            "S",
+            &[0xdf, 0xff, 0xff, 0xff, 0xff]
+        )
+        .is_err()
+    );
+    // A string or a flat array of u32::MAX bytes, in 5.
+    assert!(read_hostile("struct S { a: str, }", "S", &[0xdb, 0xff, 0xff, 0xff, 0xff]).is_err());
+    assert!(
+        read_hostile(
+            "struct S { a: u8[flat], }",
+            "S",
+            &[0xc6, 0xff, 0xff, 0xff, 0xff]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn schema_counts_past_the_end_of_the_schema_are_refused() {
+    // A types table of u32::MAX names, then nothing: reserving it asked for
+    // about 100 GB.
+    let mut types = Vec::new();
+    rmp::encode::write_map_len(&mut types, 1).unwrap();
+    mp_str(&mut types, "types");
+    rmp::encode::write_array_len(&mut types, u32::MAX).unwrap();
+    assert!(BrdbSchema::read(types.as_slice()).is_err());
+
+    let mut structs = Vec::new();
+    rmp::encode::write_map_len(&mut structs, 1).unwrap();
+    mp_str(&mut structs, "structs");
+    rmp::encode::write_map_len(&mut structs, u32::MAX).unwrap();
+    assert!(BrdbSchema::read(structs.as_slice()).is_err());
+}
+
+#[test]
+fn values_that_take_no_bytes_are_limited() {
+    // Ten million nils from 5 bytes (u32::MAX would take 100 GB): each nil
+    // is a value in memory but takes no byte of the data.
+    let ten_million = [0xdd, 0x00, 0x98, 0x96, 0x80];
+    let err = read_hostile("struct S { a: nil[], }", "S", &ten_million).unwrap_err();
+    assert!(
+        format!("{err}").contains("more than the data can hold"),
+        "{err}"
+    );
+    // 2,000 structs of 1,000 structs of no fields.
+    let fields: String = (0..1000).map(|i| format!("f{i}: E, ")).collect();
+    let text = format!("struct E {{ }}\nstruct W {{ {fields} }}\nstruct S {{ a: W[], }}");
+    let err = read_hostile(&text, "S", &[0xdc, 0x07, 0xd0]).unwrap_err();
+    assert!(
+        format!("{err}").contains("more than the data can hold"),
+        "{err}"
+    );
+    // A few such values are fine.
+    assert!(read_hostile("struct S { a: nil[], }", "S", &[0x9f]).is_ok());
+}
+
+#[test]
+fn flat_types_of_too_many_fields_are_refused() {
+    // 12 structs that each hold two of the next: a layout of 2^13 - 1 fields
+    // (at 40 structs it never finished).
+    let mut text = String::from("struct T0 { x: u8, }\n");
+    for i in 1..=12 {
+        text += &format!("struct T{i} {{ a: T{}, b: T{}, }}\n", i - 1, i - 1);
+    }
+    text += "struct S { a: T12[flat], }";
+    let err = read_hostile(&text, "S", &[0xc4, 0x00]).unwrap_err();
+    assert!(format!("{err}").contains("invalid flat type"), "{err}");
+}

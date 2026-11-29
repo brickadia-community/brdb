@@ -1,8 +1,12 @@
 use std::io::{Read, Write};
 
 use crate::{
-    BrFsReader, BrReader, IntoReader, World, compression::decompress,
-    errors::BrError, helpers::read_bytes, pending::BrPendingFs, tables::BrBlob,
+    BrFsReader, BrReader, IntoReader, World,
+    compression::decompress,
+    errors::BrError,
+    helpers::{capacity_for, read_bytes},
+    pending::BrPendingFs,
+    tables::BrBlob,
 };
 
 mod errors;
@@ -194,8 +198,16 @@ impl Brz {
         }
 
         let index_data = BrzIndexData::read(&mut index_buf.as_slice())?;
-        let mut blob_data = Vec::with_capacity(index_data.blob_total_size);
+        // blob_total_size is the index's claim: read what is there, then
+        // check the claim against it, rather than reserving the claim first.
+        let mut blob_data = Vec::new();
         r.read_to_end(&mut blob_data).map_err(BrzError::IO)?;
+        if index_data.blob_total_size > blob_data.len() {
+            return Err(BrzError::InvalidBlobTotalSize(
+                index_data.blob_total_size,
+                blob_data.len(),
+            ));
+        }
 
         Ok(Brz {
             index_data,
@@ -344,7 +356,7 @@ impl BrzIndexData {
             return Err(BrzError::InvalidNumBlobs(num_blobs));
         }
 
-        let mut folder_parent_ids = Vec::with_capacity(num_folders as usize);
+        let mut folder_parent_ids = Vec::with_capacity(capacity_for(num_folders as usize));
         for _ in 0..num_folders {
             folder_parent_ids.push(read_i32(r)?);
         }
@@ -355,11 +367,11 @@ impl BrzIndexData {
             .iter()
             .map(|&len| read_string(r, len))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut file_parent_ids = Vec::with_capacity(num_files as usize);
+        let mut file_parent_ids = Vec::with_capacity(capacity_for(num_files as usize));
         for _ in 0..num_files {
             file_parent_ids.push(read_i32(r)?);
         }
-        let mut file_content_ids = Vec::with_capacity(num_files as usize);
+        let mut file_content_ids = Vec::with_capacity(capacity_for(num_files as usize));
         for _ in 0..num_files {
             file_content_ids.push(read_i32(r)?);
         }
@@ -370,11 +382,11 @@ impl BrzIndexData {
             .iter()
             .map(|&len| read_string(r, len))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut compression_methods = Vec::with_capacity(num_blobs as usize);
+        let mut compression_methods = Vec::with_capacity(capacity_for(num_blobs as usize));
         for _ in 0..num_blobs {
             compression_methods.push(CompressionMethod::try_from(read_u8(r)?)?);
         }
-        let mut sizes_uncompressed = Vec::with_capacity(num_blobs as usize);
+        let mut sizes_uncompressed = Vec::with_capacity(capacity_for(num_blobs as usize));
         for _ in 0..num_blobs {
             let len = read_i32(r)?;
             if len < 0 {
@@ -382,7 +394,7 @@ impl BrzIndexData {
             }
             sizes_uncompressed.push(len);
         }
-        let mut sizes_compressed = Vec::with_capacity(num_blobs as usize);
+        let mut sizes_compressed = Vec::with_capacity(capacity_for(num_blobs as usize));
         for _ in 0..num_blobs {
             let len = read_i32(r)?;
             if len < 0 {
@@ -390,15 +402,15 @@ impl BrzIndexData {
             }
             sizes_compressed.push(len);
         }
-        let mut blob_hashes = Vec::with_capacity(num_blobs as usize);
+        let mut blob_hashes = Vec::with_capacity(capacity_for(num_blobs as usize));
         for _ in 0..num_blobs {
             let mut hash = [0u8; 32];
             r.read_exact(&mut hash).map_err(BrzError::IO)?;
             blob_hashes.push(hash);
         }
 
-        let mut blob_ranges = Vec::with_capacity(num_blobs as usize);
-        let mut current_offset = 0;
+        let mut blob_ranges = Vec::with_capacity(capacity_for(num_blobs as usize));
+        let mut current_offset = 0usize;
         for i in 0..num_blobs as usize {
             let start = current_offset;
             // Index safety: `compression_methods`, `decompressed_lengths`, and `compressed_lengths`
@@ -407,7 +419,7 @@ impl BrzIndexData {
                 CompressionMethod::None => sizes_uncompressed[i] as usize,
                 CompressionMethod::GenericZstd => sizes_compressed[i] as usize,
             };
-            let end = start + length;
+            let end = start.saturating_add(length);
             blob_ranges.push((start, end));
             current_offset = end;
         }

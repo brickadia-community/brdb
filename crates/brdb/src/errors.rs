@@ -164,6 +164,12 @@ pub enum BrdbSchemaError {
         "the payload encoding of {0} values is not known; only empty containers of it are supported"
     )]
     UnsupportedType(String),
+    #[error("struct {0} contains itself")]
+    RecursiveStruct(String),
+    #[error("value is nested deeper than {0} levels")]
+    TooDeep(usize),
+    #[error("{values} values decoded from {bytes} bytes, more than the data can hold")]
+    TooManyValues { values: u64, bytes: u64 },
 }
 
 impl BrdbSchemaError {

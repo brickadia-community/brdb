@@ -409,3 +409,40 @@ fn index_claiming_more_bytes_than_the_file_is_refused() {
     .unwrap();
     assert!(matches!(Brz::read_slice(&buf), Err(BrzError::IO(_))));
 }
+
+#[test]
+fn blobs_claiming_more_bytes_than_the_archive_are_refused() {
+    // The audit's alloc.brz: 100 blobs of i32::MAX bytes in a file of 4 KB.
+    // Reserving the claimed total asked for 200 GiB and aborted.
+    let n = 100;
+    let index = BrzIndexData {
+        num_blobs: n,
+        compression_methods: vec![CompressionMethod::None; n as usize],
+        sizes_uncompressed: vec![i32::MAX; n as usize],
+        sizes_compressed: vec![i32::MAX; n as usize],
+        blob_hashes: vec![[0; 32]; n as usize],
+        ..Default::default()
+    };
+    let buf = Brz {
+        index_data: index,
+        blob_data: b"short".to_vec(),
+    }
+    .to_vec(None)
+    .unwrap();
+    let err = Brz::read_slice(&buf).err().expect("the archive was read");
+    assert!(
+        matches!(err, BrzError::InvalidBlobTotalSize(total, 5) if total == 100 * i32::MAX as usize),
+        "{err}"
+    );
+}
+
+#[test]
+fn counts_claiming_more_than_the_index_are_refused() {
+    // The audit's folders.brz: i32::MAX folders (and files, and blobs) in
+    // an index of 12 bytes. Each count is read as far as the index goes.
+    for counts in [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]] {
+        let index: Vec<u8> = counts.iter().flat_map(|c| c.to_le_bytes()).collect();
+        let err = BrzIndexData::read(&mut index.as_slice()).unwrap_err();
+        assert!(matches!(err, BrzError::IO(_)), "{err}");
+    }
+}

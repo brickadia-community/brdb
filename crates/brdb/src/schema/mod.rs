@@ -39,6 +39,7 @@ lalrpop_mod!(plaintext);
 
 use crate::{
     errors::BrdbSchemaError,
+    helpers::capacity_for,
     schema::{
         as_brdb::AsBrdbValue,
         read::{read_owned_str, read_str_from_len},
@@ -417,7 +418,63 @@ impl BrdbSchema {
         let ((enums, variants, structs, types), format) = Self::read_to_meta_with_format(buf)?;
         let mut schema = Self::from_meta(enums, variants, structs, types);
         schema.source_format = Some(format);
+        schema.check_not_recursive()?;
         Ok(schema)
+    }
+
+    /// Refuse a struct that contains itself, through its own fields or those
+    /// of the structs they hold: a value of it never ends, and reading one
+    /// recursed until the stack overflowed. An array or map of the struct is
+    /// allowed, as it can be empty.
+    ///
+    /// A depth-first walk over the struct fields, with the path kept on a
+    /// stack of its own rather than the call stack, so a long chain of
+    /// structs can't overflow it either.
+    fn check_not_recursive(&self) -> Result<(), BrdbSchemaError> {
+        // The struct a field holds by value, if any.
+        let held = |ty: BrdbInterned| {
+            let name = self.intern.lookup_ref(ty)?;
+            let name = handle_struct(name).unwrap_or(name);
+            self.intern
+                .get(name)
+                .filter(|id| self.structs.contains_key(id))
+        };
+        let mut done = std::collections::HashSet::with_capacity(self.structs.len());
+        let mut on_path = std::collections::HashSet::new();
+        for &root in self.structs.keys() {
+            if done.contains(&root) {
+                continue;
+            }
+            // Each entry is a struct on the path and its next field to visit.
+            let mut path = vec![(root, 0)];
+            on_path.insert(root);
+            while let Some((id, next)) = path.last_mut() {
+                let id = *id;
+                let field = self.structs[&id].get_index(*next);
+                *next += 1;
+                match field {
+                    Some((_, BrdbSchemaStructProperty::Type(ty))) => match held(*ty) {
+                        Some(dep) if on_path.contains(&dep) => {
+                            return Err(BrdbSchemaError::RecursiveStruct(
+                                dep.get_or(self, "unknown struct").to_owned(),
+                            ));
+                        }
+                        Some(dep) if !done.contains(&dep) => {
+                            on_path.insert(dep);
+                            path.push((dep, 0));
+                        }
+                        _ => {}
+                    },
+                    Some(_) => {}
+                    None => {
+                        on_path.remove(&id);
+                        done.insert(id);
+                        path.pop();
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The format this schema was read in (`EA3` or `Latest`), or `None`
@@ -961,11 +1018,11 @@ fn container_len(buf: &mut impl Read, marker: Marker) -> Result<u32, BrdbSchemaE
 
 fn read_enum_section(buf: &mut impl Read) -> Result<Vec<BrdbSchemaMetaEnum>, BrdbSchemaError> {
     let num_enums = rmp::decode::read_map_len(buf)? as usize;
-    let mut enums = Vec::with_capacity(num_enums);
+    let mut enums = Vec::with_capacity(capacity_for(num_enums));
     for _ in 0..num_enums {
         let enum_name = read_owned_str(buf)?;
         let value_count = rmp::decode::read_map_len(buf)? as usize;
-        let mut values = Vec::with_capacity(value_count);
+        let mut values = Vec::with_capacity(capacity_for(value_count));
         for _ in 0..value_count {
             let key = read_owned_str(buf)?;
             let value = read::read_int(buf)? as i32;
@@ -980,11 +1037,11 @@ fn read_variant_section(
     buf: &mut impl Read,
 ) -> Result<Vec<BrdbSchemaMetaVariant>, BrdbSchemaError> {
     let num_variants = rmp::decode::read_map_len(buf)? as usize;
-    let mut variants = Vec::with_capacity(num_variants);
+    let mut variants = Vec::with_capacity(capacity_for(num_variants));
     for _ in 0..num_variants {
         let variant_name = read_owned_str(buf)?;
         let member_count = rmp::decode::read_array_len(buf)? as usize;
-        let mut members = Vec::with_capacity(member_count);
+        let mut members = Vec::with_capacity(capacity_for(member_count));
         for _ in 0..member_count {
             members.push(read_owned_str(buf)?);
         }
@@ -995,7 +1052,7 @@ fn read_variant_section(
 
 fn read_types_section(buf: &mut impl Read) -> Result<Vec<String>, BrdbSchemaError> {
     let count = rmp::decode::read_array_len(buf)? as usize;
-    let mut types = Vec::with_capacity(count);
+    let mut types = Vec::with_capacity(capacity_for(count));
     for _ in 0..count {
         let ty = read_owned_str(buf)?;
         if ty == DYNAMIC_ARRAY || ty == DYNAMIC_MAP {
@@ -1010,12 +1067,12 @@ fn read_types_section(buf: &mut impl Read) -> Result<Vec<String>, BrdbSchemaErro
 
 fn read_struct_section(buf: &mut impl Read) -> Result<Vec<BrdbSchemaMetaStruct>, BrdbSchemaError> {
     let num_structs = rmp::decode::read_map_len(buf)? as usize;
-    let mut structs = Vec::with_capacity(num_structs);
+    let mut structs = Vec::with_capacity(capacity_for(num_structs));
     for _ in 0..num_structs {
         let struct_name = read_owned_str(buf)?;
 
         let num_props = rmp::decode::read_map_len(buf)? as usize;
-        let mut properties = Vec::with_capacity(num_props);
+        let mut properties = Vec::with_capacity(capacity_for(num_props));
         for _ in 0..num_props {
             let prop_name = read_owned_str(buf)?;
             let prop_type_marker = rmp::decode::read_marker(buf)
