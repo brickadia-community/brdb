@@ -7,7 +7,7 @@ use crate::{
     BrFsReader, IntoReader, World,
     compression::{MAX_UNCOMPRESSED_SIZE, compress},
     errors::{BrError, BrFsError},
-    fs::{BrFs, now},
+    fs::{BrFs, MAX_FOLDER_DEPTH, fold_tree, now},
     pending::BrPendingFs,
     tables::{BrBlob, BrFile, BrFolder},
 };
@@ -116,7 +116,7 @@ impl Brdb {
         description: impl AsRef<str>,
         pending: BrPendingFs,
     ) -> Result<(), BrError> {
-        let fs = self.tree(None, 0)?;
+        let fs = self.tree()?;
         fs.write_pending(description.as_ref(), self, pending, Some(14))?;
         Ok(())
     }
@@ -299,8 +299,19 @@ impl Brdb {
         Ok(())
     }
 
-    fn tree(&self, parent: Option<BrFolder>, depth: usize) -> Result<BrFs, BrFsError> {
-        let (parent_query, params) = if let Some(p) = parent.as_ref() {
+    /// The folders and files not deleted, each folder's subfolders first and
+    /// then its files.
+    fn tree(&self) -> Result<BrFs, BrFsError> {
+        fold_tree(
+            None,
+            MAX_FOLDER_DEPTH,
+            |parent| self.subfolders(parent.as_ref()),
+            |parent, dirs| self.close_folder(parent, dirs),
+        )
+    }
+
+    fn subfolders(&self, parent: Option<&BrFolder>) -> Result<Vec<Option<BrFolder>>, BrFsError> {
+        let (parent_query, params) = if let Some(p) = parent {
             ("= ?1", params![p.folder_id])
         } else {
             ("IS NULL", params![])
@@ -322,12 +333,16 @@ impl Brdb {
                     deleted_at: row.get(4)?,
                 })
             })?
+            .map(|dir| dir.map(Some))
             .collect::<Result<Vec<_>, _>>()?;
+        Ok(dirs)
+    }
 
+    fn close_folder(&self, parent: Option<BrFolder>, dirs: Vec<BrFs>) -> Result<BrFs, BrFsError> {
         let mut children = IndexMap::new();
 
         for dir in dirs {
-            children.insert(dir.name.clone(), self.tree(Some(dir), depth + 1)?);
+            children.insert(dir.name(), dir);
         }
 
         if let Some(parent) = parent.as_ref() {
@@ -369,7 +384,9 @@ mod tests {
     use rusqlite::{Connection, config::DbConfig, limits::Limit};
 
     use super::{BRDB_SQLITE_SCHEMA, Brdb};
-    use crate::{BrFsReader, compression::MAX_UNCOMPRESSED_SIZE};
+    use crate::{
+        BrFsReader, compression::MAX_UNCOMPRESSED_SIZE, errors::BrFsError, fs::MAX_FOLDER_DEPTH,
+    };
 
     /// A world file whose blob content is a generated column of 300 MB of
     /// zeros, made on every read when the file's schema is trusted.
@@ -409,5 +426,48 @@ mod tests {
 
         drop(db);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A world whose folders form one chain `depth` deep, each the only child
+    /// of the one before, with a file in the deepest.
+    fn folder_chain(depth: usize) -> Brdb {
+        let db = Brdb::new_memory().unwrap();
+        db.conn
+            .execute(
+                "WITH RECURSIVE chain(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM chain WHERE id < ?1)
+                INSERT INTO folders (folder_id, parent_id, name, created_at)
+                SELECT id, NULLIF(id - 1, 0), 'a', 0 FROM chain",
+                [depth as i64],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO files (parent_id, name, created_at) VALUES (?1, 'file', 0)",
+                [depth as i64],
+            )
+            .unwrap();
+        db
+    }
+
+    #[test]
+    fn a_deep_chain_of_folders_is_refused() {
+        // Walking a chain of 100000 folders by recursion overflowed the stack
+        // and aborted.
+        let db = folder_chain(100_000);
+        let err = db.get_fs().unwrap_err();
+        assert!(matches!(err, BrFsError::TooDeep(MAX_FOLDER_DEPTH)), "{err}");
+        let err = db.to_pending().unwrap_err();
+        assert!(err.to_string().contains("nested deeper"), "{err}");
+    }
+
+    #[test]
+    fn folders_at_the_depth_limit_are_read() {
+        let fs = folder_chain(MAX_FOLDER_DEPTH).get_fs().unwrap();
+        let path = format!("{}file", "a/".repeat(MAX_FOLDER_DEPTH));
+        assert!(fs.cd(&path).unwrap().is_file());
+        fs.to_pending_patch().unwrap();
+
+        let err = folder_chain(MAX_FOLDER_DEPTH + 1).get_fs().unwrap_err();
+        assert!(matches!(err, BrFsError::TooDeep(MAX_FOLDER_DEPTH)), "{err}");
     }
 }

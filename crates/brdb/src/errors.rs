@@ -86,6 +86,8 @@ pub enum BrFsError {
     InvalidPathComponent(String),
     #[error("missing content for {0}")]
     MissingContent(String),
+    #[error("folders are nested deeper than {0} levels")]
+    TooDeep(usize),
 }
 
 impl BrFsError {

@@ -14,6 +14,64 @@ pub enum BrFs {
     File(BrFile),
 }
 
+/// The deepest a world's or prefab's folders may nest. Every real world and
+/// prefab measured (182, game-made and tool-made) nests exactly 6 deep.
+///
+/// The walks over a tree are iterative, but `BrFs` and `BrPendingFs` are
+/// recursive types: dropping, cloning or printing one still recurses once per
+/// level. Dropping a chain of 5000 folders overflowed a test thread's 2 MiB
+/// stack in a debug build (20000 in a release build), so a tree read from a
+/// file is limited in depth as well.
+pub const MAX_FOLDER_DEPTH: usize = 64;
+
+/// Builds a value for a tree bottom-up: `children` lists a node's children,
+/// and `close` makes a node's value from its children's values, in order.
+/// A node more than `max_depth` levels below the root is refused.
+///
+/// The open nodes are kept in a stack on the heap. Recursing once per level
+/// instead let a file holding a long chain of nested folders, which can be
+/// made small, overflow the thread's stack and abort the program.
+pub(crate) fn fold_tree<N, T>(
+    root: N,
+    max_depth: usize,
+    mut children: impl FnMut(&N) -> Result<Vec<N>, BrFsError>,
+    mut close: impl FnMut(N, Vec<T>) -> Result<T, BrFsError>,
+) -> Result<T, BrFsError> {
+    struct Open<N, T> {
+        node: N,
+        unvisited: std::vec::IntoIter<N>,
+        values: Vec<T>,
+    }
+
+    let mut stack = vec![Open {
+        unvisited: children(&root)?.into_iter(),
+        node: root,
+        values: Vec::new(),
+    }];
+    loop {
+        let top = stack.last_mut().expect("the root is closed last");
+        if let Some(child) = top.unvisited.next() {
+            // The stack holds the root and the child's ancestors below it.
+            if stack.len() > max_depth {
+                return Err(BrFsError::TooDeep(max_depth));
+            }
+            let unvisited = children(&child)?.into_iter();
+            stack.push(Open {
+                node: child,
+                unvisited,
+                values: Vec::new(),
+            });
+            continue;
+        }
+        let top = stack.pop().expect("the root is closed last");
+        let value = close(top.node, top.values)?;
+        match stack.last_mut() {
+            Some(parent) => parent.values.push(value),
+            None => return Ok(value),
+        }
+    }
+}
+
 #[cfg(feature = "brdb")]
 pub(crate) fn now() -> i64 {
     // web-time works on wasm (std::time panics there); re-exports std off-wasm
@@ -216,21 +274,28 @@ impl BrFs {
         &self,
         reader: Option<&impl BrFsReader>,
     ) -> Result<BrPendingFs, BrFsError> {
-        Ok(match self {
-            BrFs::Root(children) => BrPendingFs::Root(
-                children
-                    .iter()
-                    .map(|(name, child)| Ok((name.to_owned(), child.to_pending_internal(reader)?)))
-                    .collect::<Result<Vec<(String, BrPendingFs)>, BrFsError>>()?,
-            ),
-            BrFs::Folder(_folder, children) => BrPendingFs::Folder(Some(
-                children
-                    .iter()
-                    .map(|(name, child)| Ok((name.to_owned(), child.to_pending_internal(reader)?)))
-                    .collect::<Result<Vec<(String, BrPendingFs)>, BrFsError>>()?,
-            )),
-            BrFs::File(f) => BrPendingFs::File(reader.map(|r| f.read(r)).transpose()?),
-        })
+        let named = |children: &IndexMap<String, BrFs>, values: Vec<BrPendingFs>| {
+            children.keys().cloned().zip(values).collect::<Vec<_>>()
+        };
+        // No limit: the tree is already in memory, and a tree read from a
+        // file was limited as it was read.
+        fold_tree(
+            self,
+            usize::MAX,
+            |fs| {
+                Ok(match fs {
+                    BrFs::Root(children) | BrFs::Folder(_, children) => children.values().collect(),
+                    BrFs::File(_) => Vec::new(),
+                })
+            },
+            |fs, values| {
+                Ok(match fs {
+                    BrFs::Root(children) => BrPendingFs::Root(named(children, values)),
+                    BrFs::Folder(_, children) => BrPendingFs::Folder(Some(named(children, values))),
+                    BrFs::File(f) => BrPendingFs::File(reader.map(|r| f.read(r)).transpose()?),
+                })
+            },
+        )
     }
 
     /// Navigate a brdb filesystem to a specific path.

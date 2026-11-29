@@ -2,7 +2,7 @@ use std::error::Error;
 
 use crate::{
     BrFsReader, Brz, BrzArchiveHeader, BrzError, BrzIndexData, CompressionMethod, IntoReader,
-    pending::BrPendingFs,
+    errors::BrFsError, fs::MAX_FOLDER_DEPTH, pending::BrPendingFs,
 };
 
 #[test]
@@ -445,4 +445,47 @@ fn counts_claiming_more_than_the_index_are_refused() {
         let err = BrzIndexData::read(&mut index.as_slice()).unwrap_err();
         assert!(matches!(err, BrzError::IO(_)), "{err}");
     }
+}
+
+/// A prefab whose folders form one chain `depth` deep, each the only child
+/// of the one before, with a file in the deepest.
+fn folder_chain(depth: i32) -> Brz {
+    let brz = Brz {
+        index_data: BrzIndexData {
+            num_folders: depth,
+            num_files: 1,
+            folder_parent_ids: (-1..depth - 1).collect(),
+            folder_names: vec!["a".to_string(); depth as usize],
+            file_parent_ids: vec![depth - 1],
+            file_content_ids: vec![-1],
+            file_names: vec!["file".to_string()],
+            ..Default::default()
+        },
+        blob_data: Vec::new(),
+    };
+    Brz::read_slice(&brz.to_vec(None).unwrap()).unwrap()
+}
+
+#[test]
+fn a_deep_chain_of_folders_is_refused() {
+    // A chain of 100000 folders, in a file of 700 KB.
+    // Walking it by recursion overflowed the stack and aborted.
+    let brz = folder_chain(100_000);
+    let err = (&brz).into_reader().get_fs().unwrap_err();
+    assert!(matches!(err, BrFsError::TooDeep(MAX_FOLDER_DEPTH)), "{err}");
+    let err = brz.to_pending().unwrap_err();
+    assert!(err.to_string().contains("nested deeper"), "{err}");
+}
+
+#[test]
+fn folders_at_the_depth_limit_are_read() {
+    let depth = MAX_FOLDER_DEPTH as i32;
+    let brz = folder_chain(depth);
+    let fs = brz.into_reader().get_fs().unwrap();
+    let path = format!("{}file", "a/".repeat(MAX_FOLDER_DEPTH));
+    assert!(fs.cd(&path).unwrap().is_file());
+    fs.to_pending_patch().unwrap();
+
+    let err = folder_chain(depth + 1).into_reader().get_fs().unwrap_err();
+    assert!(matches!(err, BrFsError::TooDeep(MAX_FOLDER_DEPTH)), "{err}");
 }

@@ -24,6 +24,11 @@ out of memory or overflows the stack:
   the memory. Flat types lay out at most 1024 fields.
 - A schema whose struct contains itself is refused
   (`BrdbSchemaError::RecursiveStruct`).
+- The folder tree of a world or prefab (`get_fs`, and `to_pending` from it)
+  is walked with a stack on the heap instead of recursing once per folder, and
+  folders may nest at most `fs::MAX_FOLDER_DEPTH` (64) levels
+  (`BrFsError::TooDeep`), since dropping or cloning a deeper tree still
+  recurses.
 - `Brdb::open_readonly` (and `Brdb::from_bytes`) open the database with
   SQLite's settings for untrusted files: defensive mode, `trusted_schema` off,
   `cell_size_check` on, `mmap_size` 0, and a 256 MiB length limit.

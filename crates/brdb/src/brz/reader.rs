@@ -5,7 +5,7 @@ use indexmap::IndexMap;
 use crate::{
     BrFsReader, Brz, BrzIndexData, FoundFile,
     errors::BrFsError,
-    fs::BrFs,
+    fs::{BrFs, MAX_FOLDER_DEPTH, fold_tree},
     tables::{BrBlob, BrFile, BrFolder},
 };
 
@@ -98,26 +98,55 @@ fn folder_of(index_data: &BrzIndexData, parent: i32, id: i32) -> Result<BrFolder
     })
 }
 
-fn children_of(
+/// The tree under the root (id -1), each folder's subfolders first and then
+/// its files.
+fn tree(
     index_data: &BrzIndexData,
     files_by_parent: &IndexMap<i32, Vec<i32>>,
     folders_by_parent: &IndexMap<i32, Vec<i32>>,
+) -> Result<BrFs, BrFsError> {
+    fold_tree(
+        (-1, None),
+        MAX_FOLDER_DEPTH,
+        |&(id, _)| subfolders(index_data, folders_by_parent, id),
+        |(id, folder), dirs| {
+            let children = children_of(index_data, files_by_parent, id, dirs)?;
+            Ok(match folder {
+                Some(folder) => BrFs::Folder(folder, children),
+                None => BrFs::Root(children),
+            })
+        },
+    )
+}
+
+fn subfolders(
+    index_data: &BrzIndexData,
+    folders_by_parent: &IndexMap<i32, Vec<i32>>,
     id: i32,
+) -> Result<Vec<(i32, Option<BrFolder>)>, BrFsError> {
+    let Some(folders) = folders_by_parent.get(&id) else {
+        return Ok(Vec::new());
+    };
+    folders
+        .iter()
+        .map(|&folder_id| {
+            let folder = folder_of(index_data, id, folder_id)
+                .map_err(|e| e.wrap(format!("folder {folder_id}")))?;
+            Ok((folder_id, Some(folder)))
+        })
+        .collect()
+}
+
+fn children_of(
+    index_data: &BrzIndexData,
+    files_by_parent: &IndexMap<i32, Vec<i32>>,
+    id: i32,
+    dirs: Vec<BrFs>,
 ) -> Result<IndexMap<String, BrFs>, BrFsError> {
     let mut children = IndexMap::default();
 
-    if let Some(folders) = folders_by_parent.get(&id) {
-        for &folder_id in folders {
-            let folder = folder_of(index_data, id, folder_id)
-                .map_err(|e| e.wrap(format!("folder {folder_id}")))?;
-            children.insert(
-                folder.name.clone(),
-                BrFs::Folder(
-                    folder,
-                    children_of(index_data, files_by_parent, folders_by_parent, folder_id)?,
-                ),
-            );
-        }
+    for dir in dirs {
+        children.insert(dir.name(), dir);
     }
 
     if let Some(files) = files_by_parent.get(&id) {
@@ -154,12 +183,7 @@ impl<T: AsRef<Brz>> BrFsReader for BrzIndex<T> {
             folders_by_parent.entry(parent).or_default().push(i);
         }
 
-        Ok(BrFs::Root(children_of(
-            index_data,
-            &files_by_parent,
-            &folders_by_parent,
-            -1,
-        )?))
+        tree(index_data, &files_by_parent, &folders_by_parent)
     }
 
     fn find_folder(&self, parent_id: Option<i64>, name: &str) -> Result<Option<i64>, BrFsError> {

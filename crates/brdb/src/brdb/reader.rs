@@ -4,7 +4,7 @@ use crate::{BrFsReader, Brdb, FoundFile, errors::BrFsError, fs::BrFs, tables::Br
 
 impl BrFsReader for Brdb {
     fn get_fs(&self) -> Result<BrFs, BrFsError> {
-        self.tree(None, 0)
+        self.tree()
     }
 
     fn find_folder(&self, parent_id: Option<i64>, name: &str) -> Result<Option<i64>, BrFsError> {
