@@ -40,6 +40,8 @@ rusqlite = { optional = true, version = "0.41.1", default-features = false, feat
   "blob",
   "bundled",
   "ffi-sqlite-wasm-rs",
+  # set_limit, to cap string and blob lengths in untrusted worlds
+  "limits",
 ] }
 # meta json file serialization
 serde_json = "1.0.140"

@@ -24,6 +24,9 @@ out of memory or overflows the stack:
   the memory. Flat types lay out at most 1024 fields.
 - A schema whose struct contains itself is refused
   (`BrdbSchemaError::RecursiveStruct`).
+- `Brdb::open_readonly` (and `Brdb::from_bytes`) open the database with
+  SQLite's settings for untrusted files: defensive mode, `trusted_schema` off,
+  `cell_size_check` on, `mmap_size` 0, and a 256 MiB length limit.
 
 ## 1.0.5 - 2026-11-08
 

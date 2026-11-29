@@ -1,11 +1,11 @@
 use std::{collections::HashMap, path::Path};
 
 use indexmap::IndexMap;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, config::DbConfig, limits::Limit, params};
 
 use crate::{
     BrFsReader, IntoReader, World,
-    compression::compress,
+    compression::{MAX_UNCOMPRESSED_SIZE, compress},
     errors::{BrError, BrFsError},
     fs::{BrFs, now},
     pending::BrPendingFs,
@@ -22,6 +22,28 @@ pub struct Brdb {
 
 pub const REQUIRED_TABLES: [&str; 4] = ["blobs", "revisions", "folders", "files"];
 pub const BRDB_SQLITE_SCHEMA: &str = include_str!("./brdb.sql");
+
+/// Apply SQLite's advice for opening a database file that may have been
+/// crafted ("Untrusted SQLite Database Files" in
+/// <https://www.sqlite.org/security.html>), before the file's schema is read:
+///
+/// - defensive mode, so that SQL can't corrupt the file through its internals;
+/// - `trusted_schema` off, so that views, triggers and generated columns in
+///   the file's own schema can't call functions with side effects;
+/// - `cell_size_check` on, to find corrupt pages before they are used;
+/// - `mmap_size` 0, so that pages are read, not mapped;
+/// - a length limit on strings and blobs, so that a generated column such as
+///   `zeroblob(1000000000)` can't allocate gigabytes on every read. No blob
+///   holds more than its expanded size, which is limited to
+///   [`MAX_UNCOMPRESSED_SIZE`].
+fn harden(conn: &Connection) -> Result<(), BrdbError> {
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    conn.pragma_update(None, "cell_size_check", true)?;
+    conn.pragma_update(None, "mmap_size", 0)?;
+    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_UNCOMPRESSED_SIZE as i32)?;
+    Ok(())
+}
 
 impl Brdb {
     /// Open a new in-memory BRDB database.
@@ -61,14 +83,18 @@ impl Brdb {
     pub fn from_bytes(data: &[u8]) -> Result<Self, BrdbError> {
         let mut conn = Connection::open_in_memory()?;
         conn.deserialize_read_exact(rusqlite::MAIN_DB, std::io::Cursor::new(data), data.len(), true)?;
+        harden(&conn)?;
         let db = Self { conn };
         db.ensure_tables_exist()?;
         Ok(db)
     }
 
-    /// Open an existing BRDB database at the specified path in read-only mode.
+    /// Open an existing BRDB database at the specified path in read-only mode,
+    /// with SQLite's settings for a database that may have been crafted (see
+    /// `harden`), as a world from someone else may be.
     pub fn open_readonly(path: impl AsRef<Path>) -> Result<Self, BrdbError> {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        harden(&conn)?;
         let db = Self { conn };
         db.ensure_tables_exist()?;
         Ok(db)
@@ -335,5 +361,53 @@ impl Brdb {
             Some(p) => BrFs::Folder(p, children),
             None => BrFs::Root(children),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::{Connection, config::DbConfig, limits::Limit};
+
+    use super::{BRDB_SQLITE_SCHEMA, Brdb};
+    use crate::{BrFsReader, compression::MAX_UNCOMPRESSED_SIZE};
+
+    /// A world file whose blob content is a generated column of 300 MB of
+    /// zeros, made on every read when the file's schema is trusted.
+    fn zeroblob_world(path: &std::path::Path) {
+        let conn = Connection::open(path).unwrap();
+        let schema = BRDB_SQLITE_SCHEMA.replacen(
+            "content BLOB",
+            "content BLOB GENERATED ALWAYS AS (zeroblob(300000000)) VIRTUAL",
+            1,
+        );
+        conn.execute_batch(&schema).unwrap();
+        conn.execute(
+            "INSERT INTO blobs (compression, size_uncompressed, size_compressed, hash) VALUES (0, 1, 1, x'00')",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn readonly_worlds_are_opened_defensively() {
+        let path = std::env::temp_dir().join(format!("brdb-zeroblob-{}.brdb", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        zeroblob_world(&path);
+        let db = Brdb::open_readonly(&path).unwrap();
+
+        assert!(db.conn.db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE).unwrap());
+        assert!(!db.conn.db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA).unwrap());
+        let pragma = |name| db.conn.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
+        assert_eq!(pragma("cell_size_check").unwrap(), 1);
+        assert_eq!(pragma("mmap_size").unwrap(), 0);
+        let length = db.conn.limit(Limit::SQLITE_LIMIT_LENGTH).unwrap();
+        assert_eq!(length, MAX_UNCOMPRESSED_SIZE as i32);
+
+        // The 300 MB generated blob is over the length limit.
+        let err = db.find_blob(1).unwrap_err();
+        assert!(err.to_string().contains("too big"), "{err}");
+
+        drop(db);
+        std::fs::remove_file(&path).unwrap();
     }
 }
