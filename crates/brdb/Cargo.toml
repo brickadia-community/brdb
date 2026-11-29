@@ -8,7 +8,7 @@ keywords = ["brickadia", "brdb", "brs", "msgpack-schema", "gamedev"]
 license = "CC0-1.0"
 readme = "README.md"
 repository = "https://github.com/brickadia-community/brdb.git"
-rust-version = "1.88"
+rust-version = "1.89"
 
 [features]
 default = ["brdb", "brz"]
@@ -36,7 +36,7 @@ rustc-hash = "2.1"
 # read/write of sqlite-backed .brdb files.
 # on wasm, rusqlite's default `ffi-sqlite-wasm-rs` feature swaps libsqlite3-sys
 # for the pure-wasm `sqlite-wasm-rs` backend, so `bundled` is a no-op there.
-rusqlite = { optional = true, version = "0.40.0", default-features = false, features = [
+rusqlite = { optional = true, version = "0.41.1", default-features = false, features = [
   "blob",
   "bundled",
   "ffi-sqlite-wasm-rs",
