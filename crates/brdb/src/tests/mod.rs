@@ -125,7 +125,7 @@ fn test_memory_db() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(feature = "wasm")]
 #[test]
 fn test_from_bytes_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
-    let db = Brdb::new_memory()?;
+    let mut db = Brdb::new_memory()?;
     let blob_id = db.insert_blob(vec![1, 2, 3], BrBlob::hash(&[1, 2, 3]), None)?;
     let folder_id = db.insert_folder("test_folder", None, 0)?;
     db.insert_file("test", Some(folder_id), blob_id, 0)?;
