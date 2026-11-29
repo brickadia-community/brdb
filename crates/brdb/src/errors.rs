@@ -62,6 +62,8 @@ pub enum BrFsError {
         found: usize,
         expected: usize,
     },
+    #[error("{name}: declared size {size} is negative or over the limit of {max} bytes")]
+    InvalidDeclaredSize { name: String, size: i64, max: usize },
     #[error("invalid hash found: {found:?}, expected: {expected:?}")]
     InvalidHash { found: Vec<u8>, expected: Vec<u8> },
     #[error("expected a file but found a directory at {0}")]

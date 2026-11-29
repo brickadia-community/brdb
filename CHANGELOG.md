@@ -4,6 +4,17 @@ All notable changes to the `brdb` crate are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## Unreleased
+
+### Fixed
+
+Reading a world or prefab made to do harm no longer aborts the process, runs
+out of memory or overflows the stack:
+
+- A blob may declare at most 256 MiB (`compression::MAX_UNCOMPRESSED_SIZE`),
+  checked before anything is decompressed or allocated, and a negative size is
+  refused (`BrFsError::InvalidDeclaredSize`) instead of panicking.
+
 ## 1.0.5 - 2026-11-08
 
 ### Changed

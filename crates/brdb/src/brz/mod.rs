@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 
 use crate::{
     BrFsReader, BrReader, IntoReader, World, compression::decompress,
-    errors::BrError, pending::BrPendingFs, tables::BrBlob,
+    errors::BrError, helpers::read_bytes, pending::BrPendingFs, tables::BrBlob,
 };
 
 mod errors;
@@ -171,15 +171,17 @@ impl Brz {
 
         let header = BrzArchiveHeader::read(r)?;
 
+        // The sizes are non-negative (checked by the header). The buffers grow
+        // with the bytes read, and decompression is limited to
+        // MAX_UNCOMPRESSED_SIZE, so a size claiming more than the file holds
+        // allocates nothing for the claim.
         let index_buf = match header.index_method {
             CompressionMethod::None => {
-                let mut buf = vec![0u8; header.index_size_uncompressed as usize];
-                r.read_exact(&mut buf).map_err(BrzError::IO)?;
-                buf
+                read_bytes(r, header.index_size_uncompressed as usize).map_err(BrzError::IO)?
             }
             CompressionMethod::GenericZstd => {
-                let mut compressed_buf = vec![0u8; header.index_size_compressed as usize];
-                r.read_exact(&mut compressed_buf).map_err(BrzError::IO)?;
+                let compressed_buf =
+                    read_bytes(r, header.index_size_compressed as usize).map_err(BrzError::IO)?;
                 decompress(&compressed_buf, header.index_size_uncompressed as usize)
                     .map_err(BrzError::Decompress)?
             }

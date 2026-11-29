@@ -362,3 +362,50 @@ fn test_pending_fs() -> Result<(), Box<dyn Error>> {
 
     Ok(())
 }
+
+/// A `.brz` whose header declares an index of `index_size_uncompressed`
+/// bytes, compressed from `index`, followed by `blobs`.
+fn archive(index: &[u8], index_size_uncompressed: i32, blobs: &[u8]) -> Vec<u8> {
+    let compressed = crate::compression::compress(index, 3).unwrap();
+    let mut buf = b"BRZ".to_vec();
+    BrzArchiveHeader {
+        version: super::FormatVersion::Initial,
+        index_method: CompressionMethod::GenericZstd,
+        index_size_uncompressed,
+        index_size_compressed: compressed.len() as i32,
+        index_hash: crate::tables::BrBlob::hash(index),
+    }
+    .write(&mut buf)
+    .unwrap();
+    buf.extend_from_slice(&compressed);
+    buf.extend_from_slice(blobs);
+    buf
+}
+
+#[test]
+fn index_over_limit_is_refused() {
+    // Before the limit, the declared size was allocated whole (up to 2 GiB)
+    // before zstd saw the content.
+    let index = BrzIndexData::default().to_vec().unwrap();
+    let declared = crate::compression::MAX_UNCOMPRESSED_SIZE as i32 + 1;
+    let Err(BrzError::Decompress(err)) = Brz::read_slice(&archive(&index, declared, &[])) else {
+        panic!("an index over the limit was read");
+    };
+    assert!(err.to_string().contains("over the limit"), "{err}");
+}
+
+#[test]
+fn index_claiming_more_bytes_than_the_file_is_refused() {
+    // An uncompressed index of i32::MAX bytes in a file of 45.
+    let mut buf = b"BRZ".to_vec();
+    BrzArchiveHeader {
+        version: super::FormatVersion::Initial,
+        index_method: CompressionMethod::None,
+        index_size_uncompressed: i32::MAX,
+        index_size_compressed: i32::MAX,
+        index_hash: [0; 32],
+    }
+    .write(&mut buf)
+    .unwrap();
+    assert!(matches!(Brz::read_slice(&buf), Err(BrzError::IO(_))));
+}
